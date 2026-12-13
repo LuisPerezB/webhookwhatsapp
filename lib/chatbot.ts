@@ -647,15 +647,9 @@ export async function handleLink({
     await updateSession(session.id, { step: "detalle_link", tipo, propiedad_id, proyecto_id })
 
     if (tipo === "propiedad" && propiedad_id) {
-        await supabase.from("propiedades")
-            .update({ total_consultas: supabase.rpc("increment", { x: 1 }) })
-            .eq("id", propiedad_id)
         return await mostrarDetallePropiedad(propiedad_id, session, session.contenido, tenant, phoneNumberId, cliente.celular)
     }
     if (tipo === "proyecto" && proyecto_id) {
-        await supabase.from("proyectos")
-            .update({ total_consultas: supabase.rpc("increment", { x: 1 }) })
-            .eq("id", proyecto_id)
         return await mostrarDetalleProyecto(proyecto_id, session, session.contenido, tenant, phoneNumberId, cliente.celular)
     }
     return null

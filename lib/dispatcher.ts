@@ -241,7 +241,7 @@ export async function dispatchMessage({
     const esComando = await procesarComandoControl({
         texto: textoMensaje, buttonId, from, tenant,
         config, phoneNumberId: phoneNumberIdStr,
-        session, token  // ← pasar token
+        session, token, userId: userActivo.id,
     })
     if (esComando) return
 
@@ -490,7 +490,7 @@ async function procesarRespuestaEnModoManual({
 }
 
 async function procesarComandoControl({
-    texto, buttonId, from, tenant, config, phoneNumberId, session, token
+    texto, buttonId, from, tenant, config, phoneNumberId, session, token, userId
 }: any): Promise<boolean> {
     const botControlNumbers: string[] = config.bot_control_numbers ?? []
     const fromNorm = from.replace(/[\s+\-]/g, "")
@@ -502,22 +502,28 @@ async function procesarComandoControl({
     const cmd = (texto || "").toLowerCase().trim()
     let respuesta = ""
     let esComando = true
+    let comando: "modo_manual" | "modo_auto" | "pausar" | "citas_hoy" | "leads_hoy" = "citas_hoy"
 
     if (cmd.startsWith("modo manual")) {
         const celular = cmd.replace("modo manual", "").trim()
         await cambiarModoSesion(celular, tenant.id, "manual")
+        comando = "modo_manual"
         respuesta = `Modo manual activado para ${celular}`
     } else if (cmd.startsWith("modo auto")) {
         const celular = cmd.replace("modo auto", "").trim()
         await cambiarModoSesion(celular, tenant.id, "automatico")
+        comando = "modo_auto"
         respuesta = `Modo automatico activado para ${celular}`
     } else if (cmd.startsWith("pausar")) {
         const celular = cmd.replace("pausar", "").trim()
         await cambiarModoSesion(celular, tenant.id, "pausado")
+        comando = "pausar"
         respuesta = `Bot pausado para ${celular}`
     } else if (cmd === "citas hoy") {
+        comando = "citas_hoy"
         respuesta = await resumenCitasHoy(tenant.id)
     } else if (cmd === "leads hoy") {
+        comando = "leads_hoy"
         respuesta = await resumenLeadsHoy(tenant.id)
     } else {
         esComando = false
@@ -527,8 +533,8 @@ async function procesarComandoControl({
         await sendWhatsAppMessage(phoneNumberId, from, respuesta, token) // ← token
         await supabase.from("bot_comandos").insert({
             tenant_id: tenant.id,
-            user_id: 1,
-            comando: cmd.split(" ")[0] as any,
+            user_id: userId,
+            comando,
             parametro: cmd,
             resultado: respuesta,
         })

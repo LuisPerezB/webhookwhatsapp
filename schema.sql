@@ -6,12 +6,16 @@ CREATE TYPE tipo_operacion_enum AS ENUM ('venta', 'alquiler');
 
 CREATE TYPE estado_propiedad_enum AS ENUM (
     'disponible',
-    'inactivo',
-    'vendida'
+    'reservado',
+    'vendido',
+    'alquilado',
+    'inactivo'
 );
 
 CREATE TYPE estado_proyecto_enum AS ENUM (
     'activo',
+    'en_construccion',
+    'entregado',
     'inactivo',
     'agotado'
 );
@@ -39,7 +43,8 @@ CREATE TYPE tipo_notificacion_enum AS ENUM (
     'bot_no_entendio',
     'cita_nueva',
     'cita_cancelada',
-    'lead_nuevo'
+    'lead_nuevo',
+    'recordatorio_cita'
 );
 
 CREATE TYPE tipo_comando_enum AS ENUM (
@@ -153,6 +158,7 @@ CREATE TABLE whatsapp_numbers (
     tenant_id INTEGER NOT NULL,
     phone_number_id TEXT NOT NULL UNIQUE,
     numero TEXT,
+    access_token TEXT,
     activo BOOLEAN DEFAULT TRUE,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     deleted_at TIMESTAMP DEFAULT NULL,
@@ -526,6 +532,7 @@ CREATE TABLE reservas (
     fecha_reserva TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     estado estado_reserva_enum DEFAULT 'pendiente',
     notas TEXT,
+    recordatorio_enviado BOOLEAN NOT NULL DEFAULT FALSE,
 
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -595,8 +602,8 @@ CREATE TABLE mensajes (
 CREATE TABLE notificaciones (
     id SERIAL PRIMARY KEY,
     tenant_id INTEGER NOT NULL,
-    cliente_id INTEGER NOT NULL,
-    sesion_id INTEGER NOT NULL,
+    cliente_id INTEGER,
+    sesion_id INTEGER,
 
     tipo tipo_notificacion_enum NOT NULL,
     mensaje TEXT,
@@ -613,6 +620,11 @@ CREATE TABLE notificaciones (
 -- =========================
 -- BOT COMANDOS
 -- =========================
+
+CREATE TABLE webhook_eventos (
+    wamid TEXT PRIMARY KEY,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
 
 CREATE TABLE bot_comandos (
     id SERIAL PRIMARY KEY,
@@ -857,7 +869,7 @@ BEGIN
     AND deleted_at IS NULL
     RETURNING
         TRUE,
-        links.tipo,
+        links.tipo::TEXT,
         links.tenant_id,
         links.propiedad_id,
         links.proyecto_id,
@@ -1026,6 +1038,7 @@ ALTER TABLE chat_sesiones ENABLE ROW LEVEL SECURITY;
 ALTER TABLE mensajes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE notificaciones ENABLE ROW LEVEL SECURITY;
 ALTER TABLE bot_comandos ENABLE ROW LEVEL SECURITY;
+ALTER TABLE webhook_eventos ENABLE ROW LEVEL SECURITY;
 ALTER TABLE provincias ENABLE ROW LEVEL SECURITY;
 ALTER TABLE ciudades ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sectores ENABLE ROW LEVEL SECURITY;
@@ -1045,6 +1058,7 @@ CREATE POLICY "service_role_chat_sesiones" ON chat_sesiones FOR ALL TO service_r
 CREATE POLICY "service_role_mensajes" ON mensajes FOR ALL TO service_role USING (true) WITH CHECK (true);
 CREATE POLICY "service_role_notificaciones" ON notificaciones FOR ALL TO service_role USING (true) WITH CHECK (true);
 CREATE POLICY "service_role_bot_comandos" ON bot_comandos FOR ALL TO service_role USING (true) WITH CHECK (true);
+CREATE POLICY "service_role_webhook_eventos" ON webhook_eventos FOR ALL TO service_role USING (true) WITH CHECK (true);
 CREATE POLICY "service_role_provincias" ON provincias FOR ALL TO service_role USING (true) WITH CHECK (true);
 CREATE POLICY "service_role_ciudades" ON ciudades FOR ALL TO service_role USING (true) WITH CHECK (true);
 CREATE POLICY "service_role_sectores" ON sectores FOR ALL TO service_role USING (true) WITH CHECK (true);
@@ -1157,7 +1171,17 @@ SELECT
 
     COUNT(DISTINCT m.id) FILTER (
         WHERE m.leido = FALSE AND m.origen = 'cliente'
-    ) AS mensajes_sin_leer
+    ) AS mensajes_sin_leer,
+
+    (SELECT COUNT(*) FROM propiedades p
+        WHERE p.tenant_id = t.id AND p.deleted_at IS NULL AND p.estado = 'disponible') AS total_propiedades,
+    (SELECT COUNT(*) FROM proyectos p
+        WHERE p.tenant_id = t.id AND p.deleted_at IS NULL AND p.estado <> 'inactivo') AS total_proyectos,
+    COUNT(DISTINCT ct.cliente_id) AS total_clientes,
+    COUNT(DISTINCT r.id) FILTER (WHERE r.estado = 'pendiente') AS reservas_pendientes,
+    COUNT(DISTINCT cs.id) FILTER (
+        WHERE cs.updated_at >= NOW() - INTERVAL '24 hours'
+    ) AS conversaciones_activas
 
 FROM tenants t
 LEFT JOIN chat_sesiones cs ON cs.tenant_id = t.id AND cs.deleted_at IS NULL
@@ -1256,5 +1280,39 @@ INSERT INTO sectores (ciudad_id, nombre) VALUES
 
 -- Sectores de Cuenca
 INSERT INTO sectores (ciudad_id, nombre) VALUES
-(13,'Centro Histórico'),(13,'El Vergel'),(13,'Miraflores'),
-(13,'Ricaurte'),(13,'Totoracocha'),(13,'Yanuncay');
+((SELECT id FROM ciudades WHERE nombre='Cuenca'),'Centro Histórico'),
+((SELECT id FROM ciudades WHERE nombre='Cuenca'),'El Vergel'),
+((SELECT id FROM ciudades WHERE nombre='Cuenca'),'Miraflores'),
+((SELECT id FROM ciudades WHERE nombre='Cuenca'),'Ricaurte'),
+((SELECT id FROM ciudades WHERE nombre='Cuenca'),'Totoracocha'),
+((SELECT id FROM ciudades WHERE nombre='Cuenca'),'Yanuncay');
+
+-- =========================
+-- SEGURIDAD DE VISTAS
+-- =========================
+-- Las vistas corren con permisos del dueño (omiten RLS). La app solo usa service_role,
+-- así que se cierran para las claves públicas (anon/authenticated).
+REVOKE ALL ON catalogo, dashboard_resumen, conversaciones_activas FROM anon, authenticated;
+
+-- =========================
+-- STORAGE (fotos públicas: WhatsApp necesita descargarlas por URL)
+-- =========================
+INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types) VALUES
+('propiedades', 'propiedades', true, 5242880, ARRAY['image/jpeg','image/png','image/webp']),
+('proyectos', 'proyectos', true, 5242880, ARRAY['image/jpeg','image/png','image/webp'])
+ON CONFLICT (id) DO NOTHING;
+
+-- =========================
+-- ENDURECIMIENTO DE FUNCIONES
+-- =========================
+ALTER FUNCTION public.update_updated_at() SET search_path = public;
+ALTER FUNCTION public.check_spam_block() SET search_path = public;
+ALTER FUNCTION public.obtener_o_crear_link(TEXT, INTEGER, INTEGER, INTEGER, JSONB) SET search_path = public;
+ALTER FUNCTION public.resolver_link(TEXT) SET search_path = public;
+ALTER FUNCTION public.soft_delete(TEXT, INTEGER) SET search_path = public;
+ALTER FUNCTION public.restore(TEXT, INTEGER) SET search_path = public;
+ALTER FUNCTION public.buscar_propiedades(INTEGER, TEXT, TEXT, INTEGER, INTEGER, INTEGER, DECIMAL, DECIMAL, TEXT, INTEGER, INTEGER, INTEGER, INTEGER, BOOLEAN, BOOLEAN, BOOLEAN, INTEGER, BOOLEAN, BOOLEAN, INTEGER) SET search_path = public;
+
+-- La app solo usa service_role: las claves públicas no ejecutan RPCs
+REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA public FROM anon, authenticated, PUBLIC;
+GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO service_role;
