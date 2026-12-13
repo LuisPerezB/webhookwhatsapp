@@ -4,12 +4,12 @@ import { supabase } from "@/lib/supabase"
 
 export async function GET(
     request: NextRequest,
-    { params }: { params: { id: string } }
+    { params }: { params: Promise<{ id: string }> }
 ) {
     const session = await getSession()
     if (!session) return NextResponse.json({ error: "No autorizado" }, { status: 401 })
 
-    const sesionId = parseInt(params.id)
+    const sesionId = parseInt((await params).id)
 
     // Verificar que pertenece al tenant
     const { data: sesion } = await supabase

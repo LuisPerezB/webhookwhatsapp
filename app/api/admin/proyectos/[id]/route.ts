@@ -4,7 +4,7 @@ import { supabase } from "@/lib/supabase"
 
 export async function GET(
     request: NextRequest,
-    { params }: { params: { id: string } }
+    { params }: { params: Promise<{ id: string }> }
 ) {
     const session = await getSession()
     if (!session) return NextResponse.json({ error: "No autorizado" }, { status: 401 })
@@ -12,7 +12,7 @@ export async function GET(
     const { data, error } = await supabase
         .from("proyectos")
         .select(`*, ciudad:ciudad_id(id, nombre), sector:sector_id(id, nombre)`)
-        .eq("id", parseInt(params.id))
+        .eq("id", parseInt((await params).id))
         .eq("tenant_id", session.tenantId)
         .is("deleted_at", null)
         .single()
@@ -83,7 +83,7 @@ export async function PATCH(
 
 export async function DELETE(
     request: NextRequest,
-    { params }: { params: { id: string } }
+    { params }: { params: Promise<{ id: string }> }
 ) {
     const session = await getSession()
     if (!session) return NextResponse.json({ error: "No autorizado" }, { status: 401 })
@@ -91,7 +91,7 @@ export async function DELETE(
     await supabase
         .from("proyectos")
         .update({ deleted_at: new Date().toISOString() })
-        .eq("id", parseInt(params.id))
+        .eq("id", parseInt((await params).id))
         .eq("tenant_id", session.tenantId)
 
     return NextResponse.json({ ok: true })

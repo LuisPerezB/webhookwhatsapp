@@ -910,7 +910,7 @@ async function manejarStepAccion(
         const nombre = resultado.nombre_completo?.split(" ")[0] || ""
         await sendWhatsAppMessage(
             phoneNumberId, from,
-            `Identidad verificada ✅${nombre ? ` Bienvenid@ ${nombre}.` : ""}\n\nAhora selecciona el horario:`
+            `Cédula registrada ✅${nombre ? ` Bienvenid@ ${nombre}.` : ""}\n\nAhora selecciona el horario:`
         )
 
         if (state.propiedad_id) return mostrarHorarios("propiedad", state.propiedad_id, config?.dias_max_cita ?? 7, session.id, newState)

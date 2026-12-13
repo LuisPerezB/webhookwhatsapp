@@ -1,9 +1,15 @@
 import { SignJWT, jwtVerify } from "jose"
 import { cookies } from "next/headers"
 
-const JWT_SECRET = new TextEncoder().encode(
-    process.env.JWT_SECRET || "inmobilia-secret-dev"
-)
+// Sin valor por defecto en producción: un secreto conocido permitiría falsificar sesiones.
+function getJwtSecret(): Uint8Array {
+    const secret = process.env.JWT_SECRET
+    if (secret && secret.length >= 32) return new TextEncoder().encode(secret)
+    if (process.env.NODE_ENV === "production") {
+        throw new Error("JWT_SECRET no configurado o demasiado corto (mínimo 32 caracteres)")
+    }
+    return new TextEncoder().encode("inmobilia-dev-only-secret-no-usar-en-produccion")
+}
 
 const COOKIE_NAME = "inmobilia_session"
 const COOKIE_MAX_AGE = 60 * 60 * 8 // 8 horas
@@ -21,12 +27,12 @@ export async function signSession(payload: SessionPayload): Promise<string> {
         .setProtectedHeader({ alg: "HS256" })
         .setIssuedAt()
         .setExpirationTime("8h")
-        .sign(JWT_SECRET)
+        .sign(getJwtSecret())
 }
 
 export async function verifySession(token: string): Promise<SessionPayload | null> {
     try {
-        const { payload } = await jwtVerify(token, JWT_SECRET)
+        const { payload } = await jwtVerify(token, getJwtSecret())
         return payload as unknown as SessionPayload
     } catch {
         return null

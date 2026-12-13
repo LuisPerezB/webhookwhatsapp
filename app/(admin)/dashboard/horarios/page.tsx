@@ -42,7 +42,7 @@ export default async function HorariosPage() {
 
     return (
         <HorariosClient
-            horariosIniciales={horarios || []}
+            horariosIniciales={(horarios as any[]) || []}
             propiedades={propiedades || []}
             proyectos={proyectos || []}
         />

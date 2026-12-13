@@ -1,4 +1,27 @@
+import { supabase } from "./supabase"
+
 const WA_API = "https://graph.facebook.com/v21.0"
+
+// Token por número (whatsapp_numbers.access_token) con caché corta. Evita que los envíos
+// que no reciben token (chatbot, cron, panel) usen el token global de otro tenant.
+const TOKEN_TTL_MS = 5 * 60 * 1000
+const tokenCache = new Map<string, { token: string | null; exp: number }>()
+
+async function resolverToken(phoneNumberId: string): Promise<string | undefined> {
+    const hit = tokenCache.get(phoneNumberId)
+    if (hit && hit.exp > Date.now()) return hit.token || process.env.WHATSAPP_TOKEN
+
+    const { data } = await supabase
+        .from("whatsapp_numbers")
+        .select("access_token")
+        .eq("phone_number_id", phoneNumberId)
+        .is("deleted_at", null)
+        .maybeSingle()
+
+    const token = data?.access_token || null
+    tokenCache.set(phoneNumberId, { token, exp: Date.now() + TOKEN_TTL_MS })
+    return token || process.env.WHATSAPP_TOKEN
+}
 
 export async function sendWhatsAppMessage(
     phoneNumberId: string,
@@ -107,7 +130,10 @@ async function sendWA(
     payload: any,
     accessToken?: string
 ): Promise<string | null> {
-    const token = accessToken || process.env.WHATSAPP_TOKEN
+    const token = accessToken || await resolverToken(phoneNumberId)
+    if (!token) {
+        throw new Error(`Sin token de WhatsApp para el número ${phoneNumberId}`)
+    }
     const url = `${WA_API}/${phoneNumberId}/messages`
 
     const res = await fetch(url, {

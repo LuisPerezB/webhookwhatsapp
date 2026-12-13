@@ -7,62 +7,31 @@ export interface DatosCedula {
     error?: string
 }
 
+/**
+ * Valida una cédula ecuatoriana localmente (provincia + dígito verificador, módulo 10).
+ *
+ * No consulta servicios externos: la versión anterior enviaba la cédula del cliente a un
+ * proxy CORS de terceros (Heroku) que reenviaba la consulta a un endpoint del Registro Civil
+ * no destinado a uso público. Eso exponía datos personales (LOPDP) y dependía de un servicio
+ * fuera de nuestro control. Si en el futuro se contrata un proveedor de verificación de
+ * identidad autorizado, se integra aquí y se completan nombres/apellidos.
+ */
 export async function validarCedulaAPI(cedula: string): Promise<DatosCedula> {
     if (!validarDigitoVerificador(cedula)) {
         return { valida: false, cedula, error: "Cédula inválida" }
     }
-
-    try {
-        const proxyUrl = "https://infoplacas.herokuapp.com/"
-        const targetUrl = "https://si.secap.gob.ec/sisecap/logeo_web/json/busca_persona_registro_civil.php"
-
-        const body = new URLSearchParams({ documento: cedula, tipo: "1" })
-
-        const res = await fetch(proxyUrl + targetUrl, {
-            method: "POST",
-            headers: { "Content-Type": "application/x-www-form-urlencoded", "Origin": "'", },
-            body: body.toString(),
-            signal: AbortSignal.timeout(8000),
-        })
-
-        if (!res.ok) throw new Error(`HTTP ${res.status}`)
-
-        const text = await res.text()
-        if (!text) throw new Error("Respuesta vacía")
-
-        const data = JSON.parse(text)
-
-        if (!data?.nombres || !data?.apellidos) {
-            return {
-                valida: false,
-                cedula,
-                error: "Cédula no encontrada en el Registro Civil",
-            }
-        }
-
-        return {
-            valida: true,
-            cedula,
-            nombres: data.nombres,
-            apellidos: data.apellidos,
-            nombre_completo: `${data.apellidos} ${data.nombres}`.trim(),
-        }
-
-    } catch (error: any) {
-        console.error("[Cédula API] Error:", error.message)
-        return {
-            valida: true,
-            cedula,
-            error: "API no disponible — cédula válida matemáticamente",
-        }
-    }
+    return { valida: true, cedula }
 }
 
-function validarDigitoVerificador(cedula: string): boolean {
+export function validarDigitoVerificador(cedula: string): boolean {
     if (!/^\d{10}$/.test(cedula)) return false
 
-    const provincia = parseInt(cedula.substring(0, 2))
-    if (provincia < 1 || provincia > 24) return false
+    const provincia = parseInt(cedula.substring(0, 2), 10)
+    // 01–24: provincias; 30: ecuatorianos registrados en el exterior
+    if (!((provincia >= 1 && provincia <= 24) || provincia === 30)) return false
+
+    // Tercer dígito < 6 para personas naturales
+    if (parseInt(cedula[2], 10) >= 6) return false
 
     const digitos = cedula.split("").map(Number)
     const verificador = digitos[9]

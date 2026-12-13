@@ -3,8 +3,8 @@ import { Badge } from "@/components/ui/badge"
 
 export default function WhatsAppWebhookPage() {
   const webhookUrl = process.env.VERCEL_URL 
-    ? `https://${process.env.VERCEL_URL}/api/webhook/whatsapp`
-    : "https://your-domain.vercel.app/api/webhook/whatsapp"
+    ? `https://${process.env.VERCEL_URL}/api/webhook`
+    : "https://your-domain.vercel.app/api/webhook"
 
   return (
     <main className="min-h-screen bg-background p-6 md:p-12">
