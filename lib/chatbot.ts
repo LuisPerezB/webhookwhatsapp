@@ -5,58 +5,9 @@ import {
     sendWhatsAppImage,
 } from "./whatsapp"
 
-// ─────────────────────────────────────────
-// TIPOS
-// ─────────────────────────────────────────
-type Respuesta = string | { tipo: "buttons" | "list"; payload: any }
-
-interface Filtros {
-    tipo_propiedad?: string
-    tipo_operacion?: string
-    ubicacion?: string
-    ciudad?: string | null
-    sector?: string | null
-    ciudad_id?: number | null
-    sector_id?: number | null
-    precio_min?: number
-    precio_max?: number
-    habitaciones_min?: number
-    banos_min?: number
-    con_garaje?: boolean
-    acepta_mascotas?: boolean
-    tipo_pago?: string
-    m2_min?: number
-    conjunto_cerrado?: boolean
-    nueva_construccion?: boolean
-    amoblado?: boolean
-    con_piscina?: boolean
-    con_jardin?: boolean
-    ascensor?: boolean
-}
-
-interface Interpretacion {
-    intencion:
-    | "buscar"        // búsqueda nueva
-    | "refinar"       // agrega filtros a búsqueda actual
-    | "cambiar_lugar" // quiere otra ubicación
-    | "ver_detalle"   // quiere ver detalles de una propiedad de la lista
-    | "ver_proyectos" // quiere ver proyectos
-    | "info"          // pregunta sobre propiedad en contexto
-    | "agendar"       // quiere reservar visita
-    | "agente"        // quiere persona humana
-    | "citas"         // ver sus citas agendadas
-    | "url"           // detectó un slug/link
-    | "saludo"        // saludo sin intención clara
-    | "otro"          // no relacionado
-
-    filtros_agregar: Filtros
-    filtros_quitar: string[]
-    slug?: string
-    pregunta_sobre?: string
-    numero_seleccion?: number   // si dijo "el primero", "el 2", etc.
-    pedir_aclaracion?: string | null
-    confianza: number
-}
+import { extraerFechaHora, interpretarMensaje } from "./agent/interpretar"
+import type { Filtros, Interpretacion, Respuesta } from "./agent/tipos"
+import { TODOS_LOS_PERMISOS } from "./mcp/context"
 
 // ─────────────────────────────────────────
 // ENTRADA PRINCIPAL
@@ -117,122 +68,43 @@ export async function handleMessage({
     // ══════════════════════════════════════
     if (!text || text.length < 1) return null
 
-    const interpretacion = await interpretarConLLM(text, state)
-
-    return await ejecutarInterpretacion(
-        interpretacion, text, state, session,
+    // El modelo configurado (Claude, local o simulado) elige una herramienta del
+    // servidor MCP; el servidor valida los argumentos y ejecuta la lógica del bot.
+    const ejecutar = (interp: Interpretacion) => ejecutarInterpretacion(
+        interp, text, state, session,
         tenant, cliente, config, phoneNumberId, from
     )
+
+    const resultado = await interpretarMensaje({
+        texto: text,
+        ctx: {
+            tenantId: tenant.id,
+            tenantNombre: tenant.nombre,
+            clienteId: cliente.id,
+            scopes: TODOS_LOS_PERMISOS,
+        },
+        deps: { ejecutar, contexto: () => describirContexto(state) },
+    })
+    if (resultado.respuesta !== null) return resultado.respuesta
+
+    // Sin modelo, sin herramienta elegida o con error: respuesta de reserva del bot.
+    return await ejecutar({ intencion: "otro", filtros_agregar: {}, filtros_quitar: [], confianza: 0 })
 }
 
 // ─────────────────────────────────────────
-// LLM — INTERPRETAR MENSAJE
+// CONTEXTO PARA EL MODELO (recurso MCP)
 // ─────────────────────────────────────────
-async function interpretarConLLM(
-    text: string,
-    state: any
-): Promise<Interpretacion> {
-
+// Solo estado de la búsqueda: sin nombre, teléfono ni cédula del cliente.
+function describirContexto(state: any): string {
     const params = state.params_busqueda || {}
-    const tieneContexto = Object.keys(params).length > 0
-    const propActual = state.propiedad_id ? `propiedad_id: ${state.propiedad_id}` : ""
-    const proyActual = state.proyecto_id ? `proyecto_id: ${state.proyecto_id}` : ""
-    const resultados = state.propiedades_ids?.length
-        ? `Hay ${state.propiedades_ids.length} resultados listados actualmente.`
-        : ""
-
-    const contexto = tieneContexto
-        ? `Búsqueda activa: ${JSON.stringify(params)}. ${resultados} ${propActual} ${proyActual}`
-        : "Sin búsqueda activa."
-
-    const prompt = `Eres asistente inmobiliario en Ecuador. Analiza el mensaje y devuelve JSON.
-
-CONTEXTO: ${contexto}
-
-MENSAJE: "${text}"
-
-INTENCIONES:
-- "buscar": quiere buscar propiedades (casa, depa, terreno, local, oficina)
-- "refinar": ajusta búsqueda actual (más hab, con garaje, hasta X precio, solo nuevas, etc.)
-- "cambiar_lugar": quiere diferente sector/ciudad ("en otro lado", "mejor en urdesa")
-- "ver_detalle": quiere ver detalle de un resultado ("el primero", "esa", "la número 2", "muéstrame esa")
-- "ver_proyectos": quiere ver proyectos inmobiliarios
-- "info": pregunta sobre propiedad en contexto (precio, mascotas, garaje, escritura, BIESS, alícuota, disponibilidad)
-- "agendar": quiere visitar/reservar
-- "agente": quiere persona humana, asesor
-- "citas": ver sus citas
-- "url": menciona un código como "propiedad-1-5" o "proyecto-1-2"
-- "saludo": saludo sin intención clara
-- "otro": no relacionado con inmobiliaria
-
-FILTROS para buscar/refinar:
-tipo_propiedad: casa|departamento|terreno|comercial|oficina
-tipo_operacion: venta|alquiler
-ubicacion: texto libre del lugar mencionado
-precio_max: número en USD
-precio_min: número en USD
-habitaciones_min: número
-banos_min: número
-con_garaje: true/false
-acepta_mascotas: true/false
-tipo_pago: biess|contado|financiamiento
-m2_min: número
-conjunto_cerrado: true/false
-nueva_construccion: true/false
-amoblado: true/false
-con_piscina: true/false
-con_jardin: true/false
-ascensor: true/false
-
-REGLAS:
-- Si dice "el primero/segundo/tercero" o un número referenciando resultados → intencion="ver_detalle", numero_seleccion=1/2/3
-- Para "refinar" solo incluye los filtros que CAMBIAN, no repitas los actuales
-- Para "cambiar_lugar" pon la nueva ubicación en filtros_agregar.ubicacion
-- Para "info" pon qué pregunta en pregunta_sobre (precio/mascotas/garaje/biess/escritura/alicuota/disponibilidad)
-- confianza entre 0.0 y 1.0
-
-Responde SOLO JSON válido, sin texto extra:
-{
-  "intencion": "buscar",
-  "filtros_agregar": {"tipo_propiedad": "casa", "ubicacion": "la aurora"},
-  "filtros_quitar": [],
-  "slug": null,
-  "pregunta_sobre": null,
-  "numero_seleccion": null,
-  "pedir_aclaracion": null,
-  "confianza": 0.9
-}`
-
-    try {
-        const res = await fetch("https://api.anthropic.com/v1/messages", {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json",
-                "x-api-key": process.env.ANTHROPIC_API_KEY!,
-                "anthropic-version": "2023-06-01"
-            },
-            body: JSON.stringify({
-                model: "claude-haiku-4-5-20251001",
-                max_tokens: 400,
-                messages: [{ role: "user", content: prompt }]
-            })
-        })
-
-        const data = await res.json()
-        const raw = data.content[0].text.replace(/```json|```/g, "").trim()
-        const parsed = JSON.parse(raw)
-        console.log("[LLM] intencion:", parsed.intencion, "confianza:", parsed.confianza)
-        return parsed
-
-    } catch (e) {
-        console.error("[LLM] Error:", e)
-        return {
-            intencion: "otro",
-            filtros_agregar: {},
-            filtros_quitar: [],
-            confianza: 0
-        }
-    }
+    const lineas: string[] = []
+    lineas.push(Object.keys(params).length > 0
+        ? `Búsqueda activa: ${JSON.stringify(params)}.`
+        : "Sin búsqueda activa.")
+    if (state.propiedades_ids?.length) lineas.push(`Hay ${state.propiedades_ids.length} resultados listados actualmente.`)
+    if (state.propiedad_id) lineas.push("El cliente está viendo el detalle de una propiedad.")
+    if (state.proyecto_id) lineas.push("El cliente está viendo un proyecto.")
+    return lineas.join(" ")
 }
 
 // ─────────────────────────────────────────
@@ -1465,28 +1337,7 @@ async function ejecutarComando(
 // ─────────────────────────────────────────
 async function extraerFechaHoraLLM(texto: string): Promise<{ fecha: string | null; hora: string | null }> {
     const hoy = new Date().toISOString().split("T")[0]
-    try {
-        const res = await fetch("https://api.anthropic.com/v1/messages", {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json",
-                "x-api-key": process.env.ANTHROPIC_API_KEY!,
-                "anthropic-version": "2023-06-01"
-            },
-            body: JSON.stringify({
-                model: "claude-haiku-4-5-20251001",
-                max_tokens: 100,
-                messages: [{
-                    role: "user",
-                    content: `Hoy es ${hoy} Ecuador. Extrae fecha y hora de: "${texto}". Responde SOLO JSON: {"fecha":"YYYY-MM-DD o null","hora":"HH:MM o null"}`
-                }]
-            })
-        })
-        const data = await res.json()
-        return JSON.parse(data.content[0].text.replace(/```json|```/g, "").trim())
-    } catch {
-        return { fecha: null, hora: null }
-    }
+    return extraerFechaHora(texto, hoy)
 }
 
 // ─────────────────────────────────────────
